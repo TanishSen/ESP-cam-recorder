@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ESP32-CAM Recorder</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #0a0a0a;
+      min-height: 100vh;
+      margin: 0;
+      padding: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .card {
+      background: rgba(30, 30, 30, 0.6);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 20px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+      padding: 32px;
+      max-width: 600px;
+      width: 100%;
+      text-align: center;
+    }
+    h1 {
+      font-size: 1.5em;
+      color: #e0e0e0;
+      margin: 0 0 8px 0;
+    }
+    .subtitle {
+      color: #888;
+      font-size: 0.9em;
+      margin-bottom: 20px;
+    }
+    .video-container {
+      background: #111;
+      border-radius: 12px;
+      overflow: hidden;
+      margin-bottom: 20px;
+      position: relative;
+      aspect-ratio: 4/3;
+      border: 1px solid rgba(255,255,255,0.1);
+    }
+    .video-container img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .recording-overlay {
+      position: absolute;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0,0,0,0.8);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #e0e0e0;
+    }
+    .recording-dot {
+      width: 16px;
+      height: 16px;
+      background: #ff4444;
+      border-radius: 50%;
+      animation: pulse 1s infinite;
+      margin-bottom: 12px;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.5; transform: scale(1.2); }
+    }
+    .timer {
+      font-size: 2em;
+      font-weight: bold;
+      font-variant-numeric: tabular-nums;
+      color: #fff;
+    }
+    .status {
+      padding: 12px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+      font-weight: 500;
+    }
+    .status.ready { background: rgba(80, 80, 80, 0.5); color: #aaa; }
+    .status.recording { background: rgba(255, 68, 68, 0.2); color: #ff6666; }
+    .status.processing { background: rgba(255, 170, 68, 0.2); color: #ffaa44; }
+    .status.success { background: rgba(100, 200, 100, 0.2); color: #88cc88; }
+    .status.error { background: rgba(255, 68, 68, 0.2); color: #ff6666; }
+    .btn {
+      width: 100%;
+      padding: 16px;
+      font-size: 1.1em;
+      font-weight: 600;
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .btn-start {
+      background: rgba(100, 100, 100, 0.5);
+      color: #e0e0e0;
+      border: 1px solid rgba(255,255,255,0.15);
+    }
+    .btn-start:hover { background: rgba(120, 120, 120, 0.6); }
+    .btn-stop {
+      background: rgba(255, 68, 68, 0.3);
+      color: #ff6666;
+      border: 1px solid rgba(255, 68, 68, 0.3);
+    }
+    .btn-stop:hover { background: rgba(255, 68, 68, 0.4); }
+    .btn:disabled {
+      background: rgba(50, 50, 50, 0.5);
+      color: #555;
+      cursor: not-allowed;
+    }
+    .download-btn {
+      display: inline-block;
+      margin-top: 12px;
+      padding: 12px 24px;
+      background: rgba(100, 100, 100, 0.5);
+      color: #e0e0e0;
+      text-decoration: none;
+      border-radius: 8px;
+      font-weight: 500;
+      border: 1px solid rgba(255,255,255,0.15);
+      transition: background 0.2s;
+    }
+    .download-btn:hover { background: rgba(120, 120, 120, 0.6); }
+    .instructions {
+      margin-top: 20px;
+      padding: 16px;
+      background: #f5f5f5;
+      border-radius: 8px;
+      text-align: left;
+      font-size: 0.85em;
+      color: #666;
+    }
+    .instructions h3 {
+      margin: 0 0 8px 0;
+      color: #333;
+      font-size: 0.95em;
+    }
+    .instructions ol {
+      margin: 0;
+      padding-left: 20px;
+    }
+    .instructions li { margin: 4px 0; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>ESP32-CAM Recorder</h1>
+    <p class="subtitle">Record video from your ESP32-CAM</p>
+    
+    <div class="video-container">
+      <img id="stream" src="http://10.119.71.33/stream" alt="Camera Stream" />
+      <div class="recording-overlay" id="overlay" style="display:none;">
+        <div class="recording-dot"></div>
+        <div class="timer" id="timer">00:00</div>
+        <div style="margin-top:8px;font-size:0.9em;">Recording in progress...</div>
+      </div>
+    </div>
+    
+    <div class="status ready" id="status">Ready to record</div>
+    
+    <button class="btn btn-start" id="recordBtn">Start Recording</button>
+    
+    <a id="downloadLink" class="download-btn" style="display:none;" download="esp32cam_record.mp4">
+      Download Video
+    </a>
+  </div>
+
+  <script>
+    const recordBtn = document.getElementById('recordBtn');
+    const statusDiv = document.getElementById('status');
+    const downloadLink = document.getElementById('downloadLink');
+    const streamImg = document.getElementById('stream');
+    const overlay = document.getElementById('overlay');
+    const timerDiv = document.getElementById('timer');
+    
+    let recording = false;
+    let recordingId = null;
+    let timerInterval = null;
+    let startTime = null;
+
+    function updateTimer() {
+      const elapsed = Math.floor((Date.now() - startTime) / 1000);
+      const min = String(Math.floor(elapsed / 60)).padStart(2, '0');
+      const sec = String(elapsed % 60).padStart(2, '0');
+      timerDiv.textContent = `${min}:${sec}`;
+    }
+
+    function setStatus(text, type) {
+      statusDiv.textContent = text;
+      statusDiv.className = 'status ' + type;
+    }
+
+    recordBtn.onclick = async () => {
+      if (!recording) {
+        // Start recording
+        streamImg.src = '';
+        overlay.style.display = 'flex';
+        setStatus('Connecting to camera...', 'recording');
+        recordBtn.textContent = 'Stop Recording';
+        recordBtn.className = 'btn btn-stop';
+        recording = true;
+        downloadLink.style.display = 'none';
+        
+        timerDiv.textContent = '00:00';
+        startTime = Date.now();
+        timerInterval = setInterval(updateTimer, 1000);
+        
+        // Wait 1.5 seconds for browser to release the stream connection
+        await new Promise(r => setTimeout(r, 1500));
+        setStatus('Recording...', 'recording');
+        
+        const res = await fetch('/api/start-record', { method: 'POST' });
+        const data = await res.json();
+        recordingId = data.id;
+      } else {
+        // Stop recording
+        setStatus('Processing video...', 'processing');
+        recordBtn.disabled = true;
+        clearInterval(timerInterval);
+        
+        const res = await fetch('/api/stop-record', { 
+          method: 'POST', 
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: recordingId })
+        });
+        const data = await res.json();
+        
+        overlay.style.display = 'none';
+        streamImg.src = 'http://192.168.1.23/stream';
+        
+        if (data.success && data.file) {
+          setStatus('Recording saved!', 'success');
+          downloadLink.href = data.file;
+          downloadLink.style.display = 'inline-block';
+        } else {
+          setStatus('Error: ' + (data.error || 'Unknown'), 'error');
+        }
+        
+        recordBtn.textContent = 'Start Recording';
+        recordBtn.className = 'btn btn-start';
+        recordBtn.disabled = false;
+        recording = false;
+      }
+    };
+  </script>
+</body>
+</html>

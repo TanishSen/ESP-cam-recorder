@@ -1,0 +1,289 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>ESP32-CAM Stream Recorder</title>
+  <style>body{font-family:system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif;padding:20px}button{margin:6px}</style>
+</head>
+<body>
+  <h2>ESP32-CAM Stream Recorder (Browser)</h2>
+  <p>Make sure the ESP32 returns <code>Access-Control-Allow-Origin: *</code> on <code>/stream</code> and <code>/capture</code>.</p>
+
+  <label>ESP32 stream URL: <input id="url" size="30" value="http://192.168.1.23/stream"></label>
+  <div style="margin-top:6px">
+    <label><input type="radio" name="mode" value="stream" checked> Live MJPEG stream</label>
+    <label style="margin-left:12px"><input type="radio" name="mode" value="capture"> Snapshot polling (/capture)</label>
+  </div>
+
+  <div style="margin-top:12px">
+    <img id="streamImg" alt="stream" style="max-width:640px;display:block;border:1px solid #ddd">
+  </div>
+
+  <div style="margin-top:12px">
+    <label>Duration (s): <input id="duration" value="30" size="4"></label>
+    <label>FPS: <input id="fps" value="15" size="3"></label>
+    <button id="start">Start 30s Record</button>
+    <button id="stop" disabled>Stop</button>
+  </div>
+
+  <p id="status" style="color:green"></p>
+
+  <script>
+    const img = document.getElementById('streamImg');
+    const urlInput = document.getElementById('url');
+    const startBtn = document.getElementById('start');
+    const stopBtn = document.getElementById('stop');
+    const status = document.getElementById('status');
+
+    let mediaRecorder, recordedChunks = [], canvas, rafId, streamTrack;
+
+    function setStreamUrl(u){
+      img.src = u;
+    }
+
+    urlInput.addEventListener('change', () => setStreamUrl(urlInput.value));
+    setStreamUrl(urlInput.value);
+
+    function drawLoop(){
+      try{
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      }catch(e){
+        // cross-origin or image not loaded yet
+      }
+      rafId = requestAnimationFrame(drawLoop);
+    }
+
+    async function startRecording(){
+      recordedChunks = [];
+      const duration = Number(document.getElementById('duration').value) || 30;
+      const fps = Number(document.getElementById('fps').value) || 15;
+
+      // create canvas sized to the image when loaded
+        // choose canvas size based on current image dimensions
+      const w = img.naturalWidth || 320;
+      const h = img.naturalHeight || 240;
+
+      canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+
+      // mode: stream (drawLoop) or capture (poll /capture)
+      let mode = document.querySelector('input[name=mode]:checked').value;
+      let pollIntervalId = null;
+
+      // helper to check canvas origin-clean
+      function isCanvasOriginClean(testCanvas) {
+        try {
+          // draw current image then try to read pixels
+          const ctx = testCanvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, testCanvas.width, testCanvas.height);
+          testCanvas.toDataURL();
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      if (mode === 'stream') {
+        // start drawing frames using requestAnimationFrame
+        drawLoop();
+
+        // quick test for origin-clean: try once after short delay
+        await new Promise(r => setTimeout(r, 200));
+        if (!isCanvasOriginClean(canvas)) {
+          // fallback to polling mode automatically
+          status.textContent = '⚠️ Live stream is cross-origin; switching to Snapshot polling for recording.';
+          mode = 'capture';
+          document.querySelector('input[name=mode][value=capture]').checked = true;
+        }
+      }
+
+      if (mode === 'capture') {
+        // capture polling: fetch /capture through the upload server proxy to avoid CORS/tainting
+        const proxyBase = window.uploadServer || 'http://localhost:3000';
+        const captureUrl = (() => {
+          const u = document.getElementById('url').value;
+          const cap = u.endsWith('/stream') ? u.replace(/\/stream$/, '/capture') : u.replace(/\/$/, '') + '/capture';
+          // proxy via record_server
+          return proxyBase + '/proxy?url=' + encodeURIComponent(cap);
+        })();
+
+        // preflight probe to ensure proxy is reachable and returns an image
+        try {
+          const probe = await fetch(captureUrl + '&_probe=1', { method: 'GET' });
+          if (!probe.ok) throw new Error('proxy probe failed: ' + probe.status);
+          const ctype = probe.headers.get('content-type') || '';
+          if (!ctype.startsWith('image/')) throw new Error('proxy did not return image content-type: ' + ctype);
+        } catch (e) {
+          status.textContent = '❌ Cannot reach proxy/capture endpoint: ' + e.message;
+          console.error('proxy probe failed', e);
+          startBtn.disabled = false;
+          stopBtn.disabled = true;
+          return;
+        }
+
+        let firstFrameLoaded = false;
+        img.onload = () => {
+          try {
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            firstFrameLoaded = true;
+          } catch (e) {
+            // ignore
+          }
+        };
+        img.crossOrigin = 'anonymous';
+
+        // ensure first frame is loaded quickly
+        img.src = captureUrl + '&_=' + Date.now();
+
+        // wait up to 3s for the first frame to load
+        const startWait = Date.now();
+        while (!firstFrameLoaded && (Date.now() - startWait) < 3000) {
+          await new Promise(r => setTimeout(r, 100));
+        }
+        if (!firstFrameLoaded) {
+          status.textContent = '⚠️ First snapshot did not load in time — continuing, but recording may be empty.';
+        }
+
+        pollIntervalId = setInterval(() => {
+          // add cachebuster
+          img.src = captureUrl + '&_=' + Date.now();
+        }, 1000 / fps);
+      }
+
+      // capture stream and start MediaRecorder
+      let stream;
+      try {
+        stream = canvas.captureStream(fps);
+      } catch (e) {
+        // SecurityError: canvas is not origin-clean. Fallback to polling mode automatically.
+        console.warn('captureStream failed, switching to poll capture fallback:', e);
+        status.textContent = '⚠️ Canvas not origin-clean. Switching to Snapshot polling for recording.';
+
+        // stop any drawLoop
+        if (rafId) cancelAnimationFrame(rafId);
+        // create a fresh canvas to avoid tainting
+        canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+
+        // start polling via proxy to populate canvas
+        const captureUrl = (() => {
+          const u = document.getElementById('url').value;
+          const cap = u.endsWith('/stream') ? u.replace(/\/stream$/, '/capture') : u.replace(/\/$/, '') + '/capture';
+          return '/proxy?url=' + encodeURIComponent(cap) + '&_=' + Date.now();
+        })();
+
+        // perform one quick fetch and draw
+        await new Promise((resolve) => {
+          const tmpImg = new Image();
+          tmpImg.crossOrigin = 'anonymous';
+          tmpImg.onload = () => {
+            try { const ctx = canvas.getContext('2d'); ctx.drawImage(tmpImg, 0, 0, canvas.width, canvas.height); } catch(e){}
+            resolve();
+          };
+          tmpImg.onerror = () => resolve();
+          tmpImg.src = captureUrl;
+        });
+
+        // now try captureStream again
+        try { stream = canvas.captureStream(fps); }
+        catch (e2) {
+          status.textContent = '❌ Recording failed: cannot capture canvas (security). Use Snapshot polling mode manually.';
+          console.error('captureStream still failed after fallback:', e2);
+          startBtn.disabled = false; stopBtn.disabled = true;
+          return;
+        }
+      }
+
+      mediaRecorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8' });
+      mediaRecorder.ondataavailable = e => { if(e.data && e.data.size) recordedChunks.push(e.data); };
+      mediaRecorder.onstop = async () => {
+        // stop any polling
+        if (pollIntervalId) clearInterval(pollIntervalId);
+        cancelAnimationFrame(rafId);
+        const blob = new Blob(recordedChunks, { type: 'video/webm' });
+
+        // Basic validation: ensure blob has some data and looks like WebM
+        if (!blob || blob.size < 1500) {
+          status.textContent = '❌ Recording appears empty or too small; not uploading. Try again.';
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `esp32_capture_${Date.now()}.webm`;
+          a.textContent = 'Download recorded file';
+          document.body.appendChild(a);
+        } else {
+          // check first 4 bytes for EBML header 0x1A45DFA3
+          const ab = await blob.arrayBuffer();
+          const view = new Uint8Array(ab.slice(0,4));
+          if (!(view[0] === 0x1A && view[1] === 0x45 && view[2] === 0xDF && view[3] === 0xA3)) {
+            status.textContent = '❌ Recorded file does not appear to be a valid WebM (invalid EBML header). Not uploading.';
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `esp32_capture_${Date.now()}.webm`;
+            a.textContent = 'Download recorded file';
+            document.body.appendChild(a);
+            console.error('Invalid WebM header bytes:', view);
+          } else {
+            // proceed to upload
+            const uploadUrl = (window.uploadServer || 'http://localhost:3000') + '/upload';
+            try {
+              status.textContent = 'Uploading to server...';
+              const fd = new FormData();
+              fd.append('file', blob, `esp32_${Date.now()}.webm`);
+              const rsp = await fetch(uploadUrl, { method: 'POST', body: fd });
+              if (!rsp.ok) {
+                let errText = '';
+                try { const j = await rsp.json(); errText = j.error || JSON.stringify(j); if (j.webm) errText += ' (raw webm: ' + j.webm + ')'; } catch(e) { errText = await rsp.text().catch(()=>rsp.statusText); }
+                status.textContent = 'Upload error: ' + errText;
+                console.error('Upload failed:', rsp.status, errText);
+                // fallback to download
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `esp32_capture_${Date.now()}.webm`;
+                a.textContent = 'Download recorded file';
+                document.body.appendChild(a);
+              } else {
+                const json = await rsp.json();
+                if (json.mp4) {
+                  status.innerHTML = `Uploaded and converted: <a href="${json.mp4}" target="_blank">${json.mp4}</a>`;
+                } else {
+                  status.textContent = 'Upload succeeded but response did not include mp4 link.';
+                }
+              }
+            } catch (err) {
+              console.error('upload failed', err);
+              status.textContent = 'Upload failed — saved for download.';
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `esp32_capture_${Date.now()}.webm`;
+              a.textContent = 'Download recorded file';
+              document.body.appendChild(a);
+            }
+          }
+        }
+        stopBtn.disabled = true;
+        startBtn.disabled = false;
+      };
+
+      mediaRecorder.start();
+      status.textContent = `Recording for ${duration}s...`;
+      startBtn.disabled = true; stopBtn.disabled = false;
+
+      // auto-stop
+      setTimeout(() => {
+        if(mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+      }, duration * 1000);
+    }
+
+    startBtn.addEventListener('click', startRecording);
+    stopBtn.addEventListener('click', () => {
+      if(mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+    });
+  </script>
+</body>
+</html>
