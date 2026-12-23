@@ -1,103 +1,71 @@
+// Records the camera's stream with ffmpeg while the page at / shows it.
+// CAMERA_URL=http://<camera address> node esp32cam_recorder_server.js
 const express = require('express');
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+
+const PORT = process.env.PORT || 3000;
+const CAMERA_URL = (process.env.CAMERA_URL || 'http://192.168.1.23').replace(/\/$/, '');
+const RECORDINGS_DIR = path.join(__dirname, 'recordings');
+fs.mkdirSync(RECORDINGS_DIR, { recursive: true });
+
 const app = express();
-const PORT = 3000;
-
 app.use(express.json());
+app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'esp32cam_recorder.html')));
+app.get('/stream', (req, res) => res.redirect(`${CAMERA_URL}/stream`));
+app.use('/recordings', express.static(RECORDINGS_DIR));
 
-// Serve the main HTML at root
-app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, 'esp32cam_recorder.html'));
-});
-
-app.use(express.static(__dirname));
-
-let currentProcess = null;
-let currentFile = null;
-let currentId = null;
+let current = null; // { id, file, process, finished, log }
 
 app.post('/api/start-record', (req, res) => {
-  if (currentProcess) {
-    return res.status(400).json({ error: 'Recording already in progress' });
-  }
+  if (current) return res.status(400).json({ error: 'Recording already in progress' });
+
   const id = Date.now().toString();
-  const file = path.join(__dirname, `esp32cam_record_${id}.mp4`);
-  console.log(`[START] Recording to: ${file}`);
-  console.log(`[START] ffmpeg connecting to: http://192.168.1.23/stream`);
-  // Use -f mjpeg to read MJPEG stream, re-encode to H.264 for MP4
+  const file = path.join(RECORDINGS_DIR, `esp32cam_${id}.mp4`);
+  console.log(`[START] ${CAMERA_URL}/stream -> ${file}`);
   const ffmpeg = spawn('ffmpeg', [
-    '-y',
+    '-y', '-hide_banner', '-loglevel', 'error',
+    // The camera's frame rate varies, so frames are timed by when they arrive
+    '-use_wallclock_as_timestamps', '1',
     '-f', 'mjpeg',
-    '-i', 'http://10.119.71.33/stream',
+    '-i', `${CAMERA_URL}/stream`,
     '-c:v', 'libx264',
     '-preset', 'ultrafast',
     '-pix_fmt', 'yuv420p',
-    file
+    file,
   ]);
-  currentProcess = ffmpeg;
-  currentFile = file;
-  currentId = id;
-  ffmpeg.stderr.on('data', data => {
-    console.log(`[ffmpeg] ${data.toString()}`);
+  const recording = { id, file, process: ffmpeg, log: '' };
+  ffmpeg.stderr.on('data', (data) => (recording.log += data));
+  recording.finished = new Promise((resolve) => {
+    ffmpeg.on('error', (error) => {
+      recording.log += error.code === 'ENOENT' ? 'ffmpeg is not installed' : error.message;
+      resolve();
+    });
+    ffmpeg.on('close', resolve);
   });
-  ffmpeg.on('error', err => {
-    console.error(`[ffmpeg ERROR] ${err.message}`);
-  });
-  ffmpeg.on('exit', (code, signal) => {
-    console.log(`[ffmpeg EXIT] code=${code}, signal=${signal}`);
-    currentProcess = null;
-  });
+  current = recording;
   res.json({ id });
 });
 
-app.post('/api/stop-record', (req, res) => {
-  const { id } = req.body;
-  if (!currentProcess || id !== currentId) {
+app.post('/api/stop-record', async (req, res) => {
+  const recording = current;
+  if (!recording || req.body.id !== recording.id) {
     return res.status(400).json({ error: 'No recording in progress' });
   }
-  console.log('[STOP] Stopping ffmpeg...');
-  currentProcess.kill('SIGINT');
-  currentProcess = null;
-  // Wait for file to exist and be non-empty (max 5s)
-  let waited = 0;
-  const maxWait = 5000;
-  const checkInterval = 300;
-  const fileToCheck = currentFile;
-  function checkFile() {
-    console.log(`[STOP] Checking file (waited ${waited}ms): ${fileToCheck}`);
-    if (fs.existsSync(fileToCheck) && fs.statSync(fileToCheck).size > 0) {
-      console.log(`[STOP] File found! Size: ${fs.statSync(fileToCheck).size} bytes`);
-      res.json({
-        success: true,
-        file: path.basename(fileToCheck),
-        info: `Saved locally at: ${fileToCheck}`
-      });
-      currentFile = null;
-      currentId = null;
-    } else if (waited >= maxWait) {
-      console.log(`[STOP] File not found after ${maxWait}ms`);
-      res.json({ success: false, error: 'File not found or empty after recording.' });
-      currentFile = null;
-      currentId = null;
-    } else {
-      waited += checkInterval;
-      setTimeout(checkFile, checkInterval);
-    }
+  recording.process.kill('SIGINT');
+  await recording.finished; // ffmpeg writes the end of the file only now
+  if (current === recording) current = null;
+
+  const size = fs.existsSync(recording.file) ? fs.statSync(recording.file).size : 0;
+  console.log(`[STOP] ${size} bytes ${recording.log.trim()}`);
+  if (size === 0) {
+    return res.json({ success: false, error: recording.log.trim() || 'The camera sent no pictures' });
   }
-  checkFile();
+  res.json({ success: true, file: `/recordings/${path.basename(recording.file)}` });
 });
 
-app.get('/:file', (req, res) => {
-  const file = path.join(__dirname, req.params.file);
-  if (fs.existsSync(file)) {
-    res.download(file);
-  } else {
-    res.status(404).send('Not found');
-  }
-});
-
-app.listen(PORT, () => {
+// Only this computer can reach the server
+app.listen(PORT, '127.0.0.1', () => {
   console.log(`ESP32-CAM Recorder server running at http://localhost:${PORT}`);
 });

@@ -4,15 +4,14 @@ Simple Express server to receive browser-recorded WebM uploads, convert to MP4 w
 and serve the recordings directory. It exposes:
  - POST /upload   (multipart form 'file') -> converts and returns JSON { mp4: '/recordings/..' }
  - GET /recordings/*  -> static files
- - GET /         -> simple index of recordings
+ - GET /         -> the recorder page (record_stream.html)
+ - GET /proxy    -> a snapshot from the camera, for cameras that don't send CORS headers
 
-Requirements: npm install express multer cors
-Run: node record_server.js
+Run: npm install && npm run server, then open http://localhost:3000
 */
 
 const express = require('express');
 const multer = require('multer');
-const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -24,8 +23,6 @@ if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR);
 if (!fs.existsSync(RECORDINGS_DIR)) fs.mkdirSync(RECORDINGS_DIR);
 
 const app = express();
-app.use(cors());
-app.use(express.json());
 app.use('/recordings', express.static(RECORDINGS_DIR));
 
 const upload = multer({ dest: UPLOAD_DIR, limits: { fileSize: 200 * 1024 * 1024 } });
@@ -61,14 +58,7 @@ function ffmpegConvert(inputPath, outputPath) {
   });
 }
 
-app.get('/', async (req, res) => {
-  const files = fs.readdirSync(RECORDINGS_DIR).filter(f => f.match(/\.(mp4|webm)$/i));
-  let html = '<h2>Recordings</h2><ul>';
-  for (const f of files) html += `<li><a href="/recordings/${encodeURIComponent(f)}">${f}</a></li>`;
-  html += '</ul>';
-  html += '<p>Proxy example: <code>/proxy?url=http://192.168.1.23/capture</code></p>';
-  res.send(html);
-});
+app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'record_stream.html')));
 
 // Proxy endpoint to fetch remote capture and return it (useful for CORS/tainting issues)
 app.get('/proxy', async (req, res) => {
@@ -76,9 +66,10 @@ app.get('/proxy', async (req, res) => {
     const u = req.query.url;
     if (!u) return res.status(400).send('missing url');
     const parsed = new URL(u);
+    if (!parsed.pathname.endsWith('/capture')) return res.status(400).send('only a camera /capture address is allowed');
     const lib = parsed.protocol === 'https:' ? require('https') : require('http');
     lib.get(u, (r) => {
-      res.set('Access-Control-Allow-Origin', '*');
+      res.status(r.statusCode);
       res.set('Content-Type', r.headers['content-type'] || 'image/jpeg');
       r.pipe(res);
     }).on('error', (e) => {
@@ -121,4 +112,5 @@ app.post('/upload', upload.single('file'), async (req, res) => {
 });
 
 const port = process.env.PORT || 3000;
-app.listen(port, () => console.log(`📡 Record server running at http://localhost:${port}/`));
+// Only this computer can reach the server
+app.listen(port, '127.0.0.1', () => console.log(`📡 Record server running at http://localhost:${port}/`));

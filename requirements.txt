@@ -1,0 +1,4 @@
+numpy
+opencv-python
+requests
+# For yolo_inference.py only: pip install ultralytics

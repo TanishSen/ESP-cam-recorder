@@ -99,11 +99,14 @@ async function main() {
     args.output
   ], { stdio: ['pipe', 'inherit', 'inherit'] });
 
-  ff.on('exit', (code) => {
-    console.log('\nffmpeg exited with code', code);
-  });
-
+  // ffmpeg may quit early, for example when it can't write the output file
   let stopped = false;
+  ff.stdin.on('error', () => {});
+  const finished = new Promise((resolve) => ff.on('exit', (code) => {
+    stopped = true;
+    resolve(code);
+  }));
+
   process.on('SIGINT', () => {
     console.log('\n✋ Interrupted. Finalizing...');
     stopped = true;
@@ -133,7 +136,10 @@ async function main() {
 
   // end ffmpeg stdin
   ff.stdin.end();
-  console.log('\n✅ Recording finished, waiting for ffmpeg to finalize...');
+  const code = await finished;
+  if (frames === 0) throw new Error('No frames received from ' + args.url);
+  if (code !== 0) throw new Error('ffmpeg exited with code ' + code);
+  console.log('\n✅ Recording saved to', args.output);
 }
 
 main().catch((err) => {

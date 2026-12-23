@@ -1,40 +1,62 @@
 # ESP32-CAM Recorder
 
-This workspace includes several ways to record video from an ESP32-CAM that streams MJPEG:
+Records video from an ESP32-CAM, from the command line or the browser. The sketch for the camera is included.
 
-Options:
-- Python recorder (`espcam32.py`) with multiple strategies:
-  - `--poll-capture` (recommended): polls `/capture` repeatedly and writes MP4
-  - `--use-ffmpeg`: attempts to record with `ffmpeg` (tries multiple header strategies)
-- Browser recorder (`record_stream.html`): capture stream into a WebM file using MediaRecorder
-- Node.js recorder (`record_stream.js`): server-side polling and piping into `ffmpeg`
+[![CI](https://github.com/TanishSen/ESP-cam-recorder/actions/workflows/ci.yml/badge.svg)](https://github.com/TanishSen/ESP-cam-recorder/actions/workflows/ci.yml)
 
-ESP32 sketches:
-- `esp32_cors_patch.ino`: small patch to add `Access-Control-Allow-Origin: *` header
-- `esp32_async.ino`: AsyncWebServer-based example for better concurrency
+## Set up the camera
 
-Quick start (recommended):
-1. On ESP32: flash `esp32_cors_patch.ino` or `esp32_async.ino` (install `ESPAsyncWebServer` and `AsyncTCP` libraries for the async sketch).
-2. Verify stream in browser: `http://<ESP32_IP>/stream` and snapshot `http://<ESP32_IP>/capture`.
-3. Record locally (Python, poll-capture):
-   ```bash
-   python3 espcam32.py --poll-capture --record-30s --output test30.mp4
-   ```
-4. Or use Node recorder:
-   ```bash
-   node record_stream.js --url http://<ESP32_IP>/capture --output test30.mp4 --duration 30 --fps 15
-   ```
-5. Or open `record_stream.html` (e.g., `python3 -m http.server 8000`) in the browser and click "Start 30s Record".
+You need an AI Thinker ESP32-CAM and the Arduino IDE with the ESP32 boards package.
 
+1. Open [firmware/esp32cam/esp32cam.ino](firmware/esp32cam/esp32cam.ino) and enter your Wi-Fi name and password. The network must be 2.4 GHz.
+2. Upload the sketch, then open the serial monitor at 115200 baud. It prints the camera's address.
+3. Open `http://<camera address>/capture` to see a snapshot, or `/stream` for live video.
 
-Automatic upload & conversion (browser -> server)
+[firmware/esp32cam_cors](firmware/esp32cam_cors/esp32cam_cors.ino) is another variant that also sends CORS headers. None of the recorders need it.
 
-- Start the Node upload/conversion server (requires `ffmpeg` and Node dependencies):
-  ```bash
-  npm install
-  npm run server
-  ```
-- Open `record_stream.html` in the browser and click "Start 30s Record". The page will upload the recorded WebM to `http://localhost:3000/upload`, convert it to MP4 on the server, and return a link to the MP4 which you can open or download.
-- The server also serves the recordings at `http://localhost:3000/`.
+## Record
 
-If something fails, paste the terminal output here and I will diagnose it.
+Every recorder needs [ffmpeg](https://ffmpeg.org), except the first Python command below. The Node.js ones need Node.js 20 or newer.
+
+### Python
+
+```bash
+pip install -r requirements.txt
+python3 espcam32.py --poll-capture --url http://<camera address>/stream --duration 30
+```
+
+`--poll-capture` asks for one snapshot at a time, which copes best with a weak connection. Leave it out to read the live stream, or use `--use-ffmpeg` to let ffmpeg read it. `--overlay-timestamp` prints the time on each frame, `--display` shows a preview, and `--help` lists the rest.
+
+### Node.js
+
+```bash
+node record_stream.js --url http://<camera address>/capture --output video.mp4 --duration 30 --fps 15
+```
+
+### Browser
+
+```bash
+npm install
+CAMERA_URL=http://<camera address> npm start
+```
+
+Open http://localhost:3000 and press **Start Recording**. ffmpeg records on your computer, and the page gives you the video when you stop. Videos are kept in `recordings/`.
+
+`npm run server` starts another version, where the browser itself records and the server only converts the result to MP4. Both servers can only be reached from your own computer.
+
+## Find objects in a recording
+
+```bash
+pip install ultralytics
+python3 yolo_inference.py --source sample.mp4 --save-annotated --save-csv
+```
+
+This runs YOLOv8 on a video, draws what it finds, and lists it in a CSV file. [sample.mp4](sample.mp4) is a short clip from the camera, at 320 × 240.
+
+## Tests
+
+```bash
+npm test
+```
+
+The tests start a pretend camera and run every recorder against it. They need ffmpeg and the packages in `requirements.txt`. The sketches aren't covered.
