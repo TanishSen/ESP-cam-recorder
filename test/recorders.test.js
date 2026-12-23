@@ -13,6 +13,7 @@ const python = process.env.PYTHON || 'python3';
 const running = [];
 const made = [];
 let camera, cameraUrl;
+let streaming = false;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -22,9 +23,13 @@ before(async () => {
   let next = 0;
   const frame = () => frames[next++ % frames.length];
   camera = http.createServer(async (req, res) => {
+    // The sketch serves one request at a time, so there are no snapshots during a stream
+    while (streaming) await sleep(50);
     if (req.url === '/capture') return res.setHeader('Content-Type', 'image/jpeg').end(frame());
     if (req.url !== '/stream') return res.writeHead(404).end();
     res.writeHead(200, { 'Content-Type': 'multipart/x-mixed-replace; boundary=frame' });
+    streaming = true;
+    res.on('close', () => (streaming = false));
     while (!res.destroyed) {
       const jpeg = frame();
       res.write(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n`);
@@ -81,6 +86,15 @@ test('record_stream.js saves a video', async () => {
   const { code, output } = await run(process.execPath, ['record_stream.js', '--url', `${cameraUrl}/capture`, '--output', file, '--duration', '2', '--fps', '10']);
   assert.equal(code, 0, output);
   assert.ok(seconds(file) > 1);
+});
+
+test('record_stream.js saves the video when you press Ctrl-C', async () => {
+  const file = path.join(dir, 'stopped.mp4');
+  const child = spawn(process.execPath, ['record_stream.js', '--url', `${cameraUrl}/capture`, '--output', file, '--duration', '30', '--fps', '10'], { cwd: root, detached: true, stdio: 'ignore' });
+  await sleep(1500);
+  process.kill(-child.pid, 'SIGINT'); // a terminal sends it to the whole group
+  assert.equal(await new Promise((resolve) => child.on('close', resolve)), 0);
+  assert.ok(seconds(file) > 0.5);
 });
 
 test('record_stream.js fails when the camera sends nothing', async () => {

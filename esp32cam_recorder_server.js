@@ -42,7 +42,10 @@ app.post('/api/start-record', (req, res) => {
       recording.log += error.code === 'ENOENT' ? 'ffmpeg is not installed' : error.message;
       resolve();
     });
-    ffmpeg.on('close', resolve);
+    ffmpeg.on('close', (code) => {
+      recording.complete = code === 0 || code === 255; // 255 is how ffmpeg ends after SIGINT
+      resolve();
+    });
   });
   current = recording;
   res.json({ id });
@@ -59,7 +62,7 @@ app.post('/api/stop-record', async (req, res) => {
 
   const size = fs.existsSync(recording.file) ? fs.statSync(recording.file).size : 0;
   console.log(`[STOP] ${size} bytes ${recording.log.trim()}`);
-  if (size === 0) {
+  if (size === 0 || !recording.complete) {
     return res.json({ success: false, error: recording.log.trim() || 'The camera sent no pictures' });
   }
   res.json({ success: true, file: `/recordings/${path.basename(recording.file)}` });

@@ -99,6 +99,11 @@
       }
 
       if (mode === 'capture') {
+        // The camera answers one request at a time, so it can't send snapshots until the live view is closed
+        cancelAnimationFrame(rafId);
+        img.src = '';
+        await new Promise(r => setTimeout(r, 1000));
+
         // capture polling: fetch /capture through the upload server proxy to avoid CORS/tainting
         const proxyBase = '';
         const captureUrl = (() => {
@@ -200,9 +205,11 @@
       mediaRecorder.ondataavailable = e => { if(e.data && e.data.size) recordedChunks.push(e.data); };
       mediaRecorder.onstop = async () => {
         clearTimeout(stopTimer); // or it would cut the next recording short
+        if (mode === 'capture') { img.onload = null; img.removeAttribute('crossorigin'); }
         // stop any polling
         if (pollIntervalId) clearInterval(pollIntervalId);
         cancelAnimationFrame(rafId);
+        setStreamUrl(urlInput.value);
         const blob = new Blob(recordedChunks, { type: 'video/webm' });
 
         // Basic validation: ensure blob has some data and looks like WebM

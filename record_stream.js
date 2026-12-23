@@ -97,7 +97,10 @@ async function main() {
     '-preset', 'veryfast',
     '-pix_fmt', 'yuv420p',
     args.output
-  ], { stdio: ['pipe', 'inherit', 'inherit'] });
+  ], {
+    stdio: ['pipe', 'inherit', 'inherit'],
+    detached: true // so Ctrl-C only stops this script, which then lets ffmpeg finish the file
+  });
 
   // ffmpeg may quit early, for example when it can't write the output file
   let stopped = false;
