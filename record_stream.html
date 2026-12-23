@@ -7,7 +7,7 @@
 </head>
 <body>
   <h2>ESP32-CAM Stream Recorder (Browser)</h2>
-  <p>Make sure the ESP32 returns <code>Access-Control-Allow-Origin: *</code> on <code>/stream</code> and <code>/capture</code>.</p>
+  <p>Enter your camera's address. If it doesn't allow the live stream to be recorded here, the page polls snapshots instead.</p>
 
   <label>ESP32 stream URL: <input id="url" size="30" value="http://192.168.1.23/stream"></label>
   <div style="margin-top:6px">
@@ -22,7 +22,7 @@
   <div style="margin-top:12px">
     <label>Duration (s): <input id="duration" value="30" size="4"></label>
     <label>FPS: <input id="fps" value="15" size="3"></label>
-    <button id="start">Start 30s Record</button>
+    <button id="start">Start recording</button>
     <button id="stop" disabled>Stop</button>
   </div>
 
@@ -35,7 +35,7 @@
     const stopBtn = document.getElementById('stop');
     const status = document.getElementById('status');
 
-    let mediaRecorder, recordedChunks = [], canvas, rafId, streamTrack;
+    let mediaRecorder, recordedChunks = [], canvas, rafId, stopTimer;
 
     function setStreamUrl(u){
       img.src = u;
@@ -99,8 +99,13 @@
       }
 
       if (mode === 'capture') {
+        // The camera answers one request at a time, so it can't send snapshots until the live view is closed
+        cancelAnimationFrame(rafId);
+        img.src = '';
+        await new Promise(r => setTimeout(r, 1000));
+
         // capture polling: fetch /capture through the upload server proxy to avoid CORS/tainting
-        const proxyBase = window.uploadServer || 'http://localhost:3000';
+        const proxyBase = '';
         const captureUrl = (() => {
           const u = document.getElementById('url').value;
           const cap = u.endsWith('/stream') ? u.replace(/\/stream$/, '/capture') : u.replace(/\/$/, '') + '/capture';
@@ -199,9 +204,12 @@
       mediaRecorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8' });
       mediaRecorder.ondataavailable = e => { if(e.data && e.data.size) recordedChunks.push(e.data); };
       mediaRecorder.onstop = async () => {
+        clearTimeout(stopTimer); // or it would cut the next recording short
+        if (mode === 'capture') { img.onload = null; img.removeAttribute('crossorigin'); }
         // stop any polling
         if (pollIntervalId) clearInterval(pollIntervalId);
         cancelAnimationFrame(rafId);
+        setStreamUrl(urlInput.value);
         const blob = new Blob(recordedChunks, { type: 'video/webm' });
 
         // Basic validation: ensure blob has some data and looks like WebM
@@ -228,7 +236,7 @@
             console.error('Invalid WebM header bytes:', view);
           } else {
             // proceed to upload
-            const uploadUrl = (window.uploadServer || 'http://localhost:3000') + '/upload';
+            const uploadUrl = '/upload';
             try {
               status.textContent = 'Uploading to server...';
               const fd = new FormData();
@@ -275,7 +283,7 @@
       startBtn.disabled = true; stopBtn.disabled = false;
 
       // auto-stop
-      setTimeout(() => {
+      stopTimer = setTimeout(() => {
         if(mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
       }, duration * 1000);
     }

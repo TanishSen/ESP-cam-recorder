@@ -1,23 +1,21 @@
 {
   "name": "esp32-recorder",
   "version": "0.2.0",
-  "description": "ESP32-CAM recording utilities (node server + recorders)",
-  "main": "record_stream.js",
+  "description": "Record the video stream of an ESP32-CAM",
+  "main": "esp32cam_recorder_server.js",
   "scripts": {
-    "start": "node record_stream.js",
+    "start": "node esp32cam_recorder_server.js",
     "server": "node record_server.js",
-    "test": "echo \"no tests\""
+    "record": "node record_stream.js",
+    "test": "node --test"
   },
   "dependencies": {
-    "cors": "^2.8.5",
     "express": "^4.22.1",
-    "multer": "^1.4.5-lts.1"
+    "multer": "^2.0.2"
   },
-  "author": "",
-  "license": "MIT",
   "engines": {
-    "node": ">=14"
+    "node": ">=20"
   },
-  "keywords": [],
-  "type": "commonjs"
+  "type": "commonjs",
+  "private": true
 }

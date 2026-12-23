@@ -11,13 +11,13 @@ Features:
 """
 
 import argparse
+import os
 import signal
 import sys
 import time
 from datetime import datetime
 import subprocess
 import shutil
-import tempfile
 
 import cv2
 
@@ -241,15 +241,13 @@ def record_with_ffmpeg(url, out_fname, duration=30, extra_opts=None):
     # 5) Try curl -> ffmpeg pipe as a last resort
     if shutil.which("curl"):
         # Use User-Agent and increase prober settings for MJPEG stream detection
-        pipe_cmd = (
-            f"curl -s -H \"User-Agent: Mozilla/5.0\" {url} "
-            f"| ffmpeg -y -hide_banner -loglevel warning -f mjpeg "
-            f"-probesize 5000000 -analyzeduration 5000000 -i - "
-            f"{ ' '.join(out_opts) }"
-        )
+        curl_cmd = ["curl", "-s", "-H", "User-Agent: Mozilla/5.0", str(url)]
+        pipe_cmd = base_cmd + ["-f", "mjpeg", "-probesize", "5000000", "-analyzeduration", "5000000", "-i", "-"] + out_opts
         print("▶ Trying curl | ffmpeg fallback (with User-Agent and larger probesize)")
         try:
-            res = subprocess.run(pipe_cmd, shell=True, check=False)
+            with subprocess.Popen(curl_cmd, stdout=subprocess.PIPE) as curl:
+                res = subprocess.run(pipe_cmd, stdin=curl.stdout, check=False)
+                curl.terminate()
             if res.returncode == 0:
                 print("✅ curl|ffmpeg recording finished")
                 return True
@@ -360,7 +358,7 @@ def record_by_polling(capture_url, out_fname, duration, fps, args):
     interval = 1.0 / fps if fps > 0 else 0
 
     try:
-        while (time.time() - start) < duration:
+        while (time.time() - start) < duration and not stop_requested:
             t0 = time.time()
             try:
                 frame = get_frame_with_retries()
@@ -381,8 +379,6 @@ def record_by_polling(capture_url, out_fname, duration, fps, args):
             to_sleep = interval - elapsed
             if to_sleep > 0:
                 time.sleep(to_sleep)
-    except KeyboardInterrupt:
-        print("\n✋ Interrupted by user")
     finally:
         out.release()
         session.close()
@@ -431,8 +427,6 @@ def main():
         if not ok:
             print("❌ poll-capture recording failed")
             sys.exit(1)
-        cap = None
-        frame = None
     elif args.use_ffmpeg:
         print("⚙️ Using ffmpeg to record the stream (direct mode)")
         # if record-30s mode is enabled, ensure duration is 30
@@ -443,15 +437,27 @@ def main():
         ok = record_with_ffmpeg(url, out_fname, duration=duration)
         if not ok:
             sys.exit(1)
-        # fall through to optional inference
-        cap = None
-        frame = None
     else:
         cap, frame = connect_stream(url, retries=args.retries)
         if cap is None:
             print("❌ Unable to connect to stream via OpenCV/MJPEG fallback. You can try --use-ffmpeg if ffmpeg is available locally, or --poll-capture which pulls /capture repeatedly.")
             sys.exit(1)
+        record_stream(cap, frame, url, out_fname, fps, args)
 
+    # Optionally run YOLO inference on the recorded video
+    if args.run_inference:
+        print("🔁 Running YOLO inference on the recorded file...")
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "yolo_inference.py")
+        cmd = [sys.executable, script, "--source", out_fname, "--model", args.yolo_model, "--save-annotated", "--save-csv"]
+        try:
+            subprocess.run(cmd, check=True)
+        except subprocess.CalledProcessError as e:
+            print("❌ YOLO inference failed:", e)
+            sys.exit(1)
+
+
+def record_stream(cap, frame, url, out_fname, fps, args):
+    """Write frames from an open stream to out_fname, reconnecting when it drops."""
     h, w = frame.shape[:2]
 
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
@@ -463,10 +469,11 @@ def main():
     reconnect_attempts = 0
 
     while not stop_requested:
-        ret, frame = cap.read()
+        ret, frame = cap.read() if cap else (False, None)
         if not ret or frame is None:
             print("⚠️ Frame read failed — attempting reconnect")
-            cap.release()
+            if cap:
+                cap.release()
             reconnect_attempts += 1
             if reconnect_attempts > args.retries:
                 print("❌ Max reconnect attempts reached. Stopping.")
@@ -509,7 +516,8 @@ def main():
             break
 
     # Cleanup
-    cap.release()
+    if cap:
+        cap.release()
     out.release()
     if args.display:
         cv2.destroyAllWindows()
@@ -519,15 +527,6 @@ def main():
     print(f"📄 File: {out_fname}")
     print(f"⏳ Duration: {elapsed:.1f}s")
     print(f"🧾 Frames written: {frames_written}")
-
-    # Optionally run YOLO inference on the recorded video
-    if args.run_inference:
-        print("🔁 Running YOLO inference on the recorded file...")
-        cmd = [sys.executable, "yolo_inference.py", "--source", out_fname, "--model", args.yolo_model, "--save-annotated", "--save-csv"]
-        try:
-            subprocess.run(cmd, check=True)
-        except subprocess.CalledProcessError as e:
-            print("❌ YOLO inference failed:", e)
 
 
 if __name__ == "__main__":

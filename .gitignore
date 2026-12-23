@@ -1,0 +1,9 @@
+node_modules/
+recordings/
+uploads/
+__pycache__/
+.venv/
+*.pt
+*_annotated.mp4
+*_detections.csv
+.DS_Store
